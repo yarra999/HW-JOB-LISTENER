@@ -1,0 +1,7 @@
+*.pyc
+.DS_Store
+__pycache__/
+legacy/
+mac/.venv/
+state/
+logs/
