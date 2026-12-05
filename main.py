@@ -47,7 +47,7 @@ REALERT_AFTER = 86400       # a source that broke, came back and broke again is 
 WORKDAY_EVERY = 15 * 60
 WORKDAY_EVERY_429 = 30 * 60
 WORKDAY_SLACK = 90          # runs come every ~3 min: a site due in under 90 s is read now
-WORKDAY_LANES = 2
+WORKDAY_LANES = 1           # one Workday site at a time: fewer 429 "too many requests" answers
 REKEY_MIN = 50              # this many "new" jobs at once from one source = probably the site changed ids
 DUP_WINDOW_DAYS = 45        # same company + near-identical title alerted within this window = duplicate
 HEARTBEAT_HOUR = 9          # daily "listener alive" message after 9 AM Central
@@ -496,8 +496,9 @@ class Run:
         candidates.extend(self.recheck_candidates(results, known))
         if seeded_now:
             total = sum(n for _, n in seeded_now)
-            self.status.append("🟢 First look at %d source(s): %d relevant jobs saved to backlog.csv (no alerts for "
-                               "these)." % (len(seeded_now), total))
+            # log only (no phone push): Workday sites that were blocked earlier seed one by one, which was noisy
+            self.log("🟢 First look at %d source(s): %d relevant jobs saved to backlog.csv (no alerts for these): %s" % (
+                len(seeded_now), total, ", ".join(sid for sid, _ in seeded_now)))
         self.evaluate(candidates)
 
     def recheck_candidates(self, results, known):
@@ -587,7 +588,9 @@ class Run:
                     fails = self.st.meta.setdefault("detail_fails", {})
                     fails[j["key"]] = fails.get(j["key"], 0) + 1
                     self.log("description failed (%d) %s: %s" % (fails[j["key"]], j["key"], err))
-                    if fails[j["key"]] < 3:
+                    # Workday blocks GitHub's servers (HTTP 429): don't wait 3 runs for a page that will stay blocked,
+                    # alert now from the title (the list's own sponsorship/degree flags were already checked)
+                    if fails[j["key"]] < 3 and "429" not in str(err):
                         self.defer(j)
                         continue
                     desc = None   # alert anyway, tagged "desc not checked"
