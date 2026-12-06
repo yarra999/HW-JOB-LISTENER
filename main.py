@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import notify
+import links
 import rules
 import sources
 
@@ -250,6 +251,54 @@ class Run:
         self.index.add(job["key"], e)
         self.st.meta.get("detail_fails", {}).pop(job["key"], None)
 
+    LINK_BUDGET = 60     # middle-man links resolved per run (new alerts first, then old rows in alerts/backlog.csv)
+
+    def real_url(self, url):
+        """Employer's own job link for a middle-man link (go.vansh.nyc, Jobright), tracking parameters removed.
+        Cached in state, so each link costs one request ever; over budget, the old link stays until a later run."""
+        if not url or not links.is_middleman(url):
+            return links.clean(url) if url else url
+        cache = self.st.meta.setdefault("links", {})
+        if url in cache:
+            return cache[url]
+        if not hasattr(self, "link_deadline"):
+            self.link_deadline = time.time() + 45          # at most ~45 s of link lookups per run
+        if getattr(self, "link_budget", self.LINK_BUDGET) <= 0 or time.time() > self.link_deadline:
+            return url
+        self.link_budget = getattr(self, "link_budget", self.LINK_BUDGET) - 1
+        real = links.resolve(url)
+        if real:
+            cache[url] = real
+            return real
+        return url
+
+    def fix_old_links(self):
+        """Rewrite middle-man links already saved in alerts.csv / backlog.csv (a few dozen per run until done)."""
+        fixed = 0
+        for name in ("alerts.csv", "backlog.csv"):
+            p = os.path.join(self.st.path, name)
+            if not os.path.exists(p):
+                continue
+            with open(p, newline="") as f:
+                rows = list(csv.DictReader(f))
+            changed = False
+            for r in rows:
+                new = self.real_url(r.get("url") or "")
+                if new and new != r.get("url"):
+                    r["url"], changed = new, True
+                    fixed += 1
+            if changed:
+                with open(p + ".tmp", "w", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
+                    w.writeheader()
+                    w.writerows(rows)
+                os.replace(p + ".tmp", p)
+        for e in self.st.stars.values():
+            if e.get("url"):
+                e["url"] = self.real_url(e["url"])
+        if fixed:
+            self.log("links: %d saved job links now point to the employer's own page" % fixed)
+
     def row(self, job, role="", tags=(), reason="", location=None, evidence=""):
         t = job.get("target")
         found = central_now()
@@ -408,7 +457,9 @@ class Run:
                 continue
             self.backlog_fps.add(fp)
             tags = ["desc not checked"] + (["⚠ " + j["target"]["flag"]] if j.get("target") and j["target"].get("flag") else [])
-            self.rows["backlog.csv"].append(self.row(j, role, tags))
+            r = self.row(j, role, tags)
+            r["url"] = self.real_url(r["url"])
+            self.rows["backlog.csv"].append(r)
             n += 1
         return n
 
@@ -640,25 +691,29 @@ class Run:
                 loc = "; ".join(list(dict.fromkeys(l.strip() for l in (locs or j.get("locations") or []) if l))[:3])
                 self.groups[gkey] = {"count": 1}
                 self.record(j, "alert")
-                self.rows["alerts.csv"].append(self.row(j, role, flags, location=loc, evidence=elig["line"] or ""))
+                r = self.row(j, role, flags, location=loc, evidence=elig["line"] or "")
+                r["url"] = self.real_url(r["url"])
+                self.rows["alerts.csv"].append(r)
                 self.rechecked += 1
                 continue
             loc = "; ".join(list(dict.fromkeys(l.strip() for l in (locs or j.get("locations") or []) if l))[:3])
             hid = hashlib.sha1(j["key"].encode()).hexdigest()[:10]
+            apply_url = self.real_url(j.get("url"))
             a = {"key": j["key"], "hid": hid, "company": j["company"], "rank": t["rank"] if t else None,
                  "target": bool(t), "autostar": bool(t and t.get("autostar")),
                  "title": j["title"], "role": role, "location": loc, "tags": flags,
-                 "line": elig["line"], "url": j.get("url"), "layer": j["layer"], "listener": self.listener_label(j),
+                 "line": elig["line"], "url": apply_url, "layer": j["layer"], "listener": self.listener_label(j),
                  "count": 1}
             self.groups[gkey] = a
             self.alerts.append(a)
             self.record(j, "alert")
-            self.st.stars[hid] = {"key": j["key"], "company": j["company"], "title": j["title"], "url": j.get("url"),
+            self.st.stars[hid] = {"key": j["key"], "company": j["company"], "title": j["title"], "url": apply_url,
                                   "location": loc, "rank": a["rank"], "listener": a["listener"], "role": role,
                                   "status": "starred" if a["autostar"] else "new", "alerted": self.now_s,
                                   "starred": self.now_s if a["autostar"] else None}
             self.jd_files[hid] = self.render_jd(j, a, desc)
             row = self.row(j, role, flags, location=loc, evidence=elig["line"] or "")
+            row["url"] = apply_url
             self.rows["alerts.csv"].append(row)
             if j.get("l3_tag") == "MISSED by L1/L2":
                 self.rows["missed.csv"].append(row)
@@ -859,6 +914,10 @@ class Run:
             return
         for name, rows in self.rows.items():
             self.st.append_csv(name, rows)
+        try:
+            self.fix_old_links()
+        except Exception as e:  # noqa: BLE001 - links are cosmetic; never lose a run over them
+            self.log("links: fix failed: %s" % e)
         self.write_jds()
         self.st.save()
         with open(os.path.join(self.st.path, "last_run.log"), "w") as f:
