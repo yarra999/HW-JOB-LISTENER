@@ -375,7 +375,7 @@ def list_phenom(spec, st, company):
 
 SIMPLIFY_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
 VANSH_URL = "https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json"
-JOBRIGHT_REPOS = ["2026-Software-Engineer-Internship"]   # Jobright has no hardware list; embedded/firmware roles show up here
+JOBRIGHT_REPOS = []   # off: Jobright links are a middle-man site GitHub cannot resolve to the employer's page   # Jobright has no hardware list; embedded/firmware roles show up here
 
 
 def _etag_get(url, st, slot):

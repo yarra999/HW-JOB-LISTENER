@@ -261,6 +261,8 @@ class Run:
         cache = self.st.meta.setdefault("links", {})
         if url in cache:
             return cache[url]
+        if url.split("?")[0] in links.MANUAL:
+            return links.resolve(url)
         if not hasattr(self, "link_deadline"):
             self.link_deadline = time.time() + 45          # at most ~45 s of link lookups per run
         if getattr(self, "link_budget", self.LINK_BUDGET) <= 0 or time.time() > self.link_deadline:
